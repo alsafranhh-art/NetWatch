@@ -48,7 +48,7 @@ Only scan networks and devices that you own or have permission to test.
 2. Add ESP32 support: **File → Preferences → Additional boards manager URLs**:
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
    Then install **esp32 by Espressif Systems** from the Boards Manager.
-3. Install the libraries **Adafruit SSD1306** and **Adafruit GFX Library** from the Library Manager.
+3. Install the libraries **Adafruit SSD1306** and **Adafruit GFX Library** from the Library Manager. The full list, with versions, is in [LIBRARIES.md](LIBRARIES.md).
 4. Open `NetWatch.ino`. Select **Tools → Board → esp32 → ESP32 Dev Module** and your board's COM port.
 5. Click **Upload**.
 
