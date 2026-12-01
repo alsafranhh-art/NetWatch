@@ -2,6 +2,10 @@
 
 A handheld Wi-Fi scanner and network checker built on an ESP32, with a 0.96" OLED, a joystick and a buzzer.
 
+<img src="qr.png" alt="QR code linking to this repo" width="160" align="right">
+
+Scan the QR code to open this repo on your phone.
+
 ![NetWatch wiring](wiring.jpg)
 
 ## What it does
