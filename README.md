@@ -58,6 +58,17 @@ Only scan networks and devices that you own or have permission to test.
 
 The settings at the top of the sketch (hotspot name and password, alert limits) can be changed under `CUSTOMIZE HERE`.
 
+## Tilt games
+
+The [`games/`](games) folder has browser games you steer by tilting the board. They use the **`motion_sensor`** sketch: upload it, then open a game in **Chrome or Edge** (they use Web Serial), click **Connect ESP32**, hold the board level and press **Center**. Keyboard (arrows / WASD) also works if you have no sensor.
+
+| Game | What you do |
+|---|---|
+| [sky-runner.html](games/sky-runner.html) | Fly a plane through a 3D city, grab rings, dodge buildings. |
+| [tilt-flyer.html](games/tilt-flyer.html) | Tilt to fly through gaps between pillars. |
+| [astro-tilt.html](games/astro-tilt.html) | Tilt a spaceship, shoot asteroids and saucers. |
+| [tilt-maze.html](games/tilt-maze.html) | Tilt a wooden board to roll a ball to the goal. |
+
 ## Controls
 
 | Joystick | Action |

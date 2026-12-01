@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sky Runner — ESP32 Flight</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0b1020;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;user-select:none}
+  #c{display:block;width:100vw;height:100vh}
+  .panel{position:fixed;top:14px;left:14px;display:flex;flex-direction:column;gap:8px;max-width:320px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .pill{background:rgba(10,14,30,.62);border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:7px 13px;font-size:13px;display:inline-flex;align-items:center;gap:7px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#e24b4a}
+  .dot.on{background:#3ddc84}
+  button{font:inherit;font-size:13px;font-weight:600;color:#fff;background:#2f6fe4;border:0;border-radius:999px;padding:8px 14px;cursor:pointer}
+  button:hover{filter:brightness(1.12)}
+  button.ghost{background:rgba(255,255,255,.14)}
+  .settings{background:rgba(10,14,30,.62);border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:10px 12px;font-size:12px;display:flex;flex-direction:column;gap:6px}
+  .settings label{display:flex;align-items:center;gap:8px}
+  .settings input[type=range]{flex:1}
+  .score{position:fixed;top:14px;right:18px;text-align:right;text-shadow:0 2px 8px rgba(0,0,0,.4)}
+  .score .big{font-size:44px;font-weight:800;line-height:1}
+  .score .small{font-size:13px;opacity:.85;margin-top:4px}
+  .stick{position:fixed;left:14px;bottom:14px;width:84px;height:84px;border-radius:12px;background:rgba(10,14,30,.62);border:1px solid rgba(255,255,255,.16)}
+  .stick:before,.stick:after{content:"";position:absolute;background:rgba(255,255,255,.18)}
+  .stick:before{left:50%;top:8px;bottom:8px;width:1px}
+  .stick:after{top:50%;left:8px;right:8px;height:1px}
+  #stickDot{position:absolute;width:14px;height:14px;border-radius:50%;background:#ffcc33;left:35px;top:35px}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(5,8,20,.5)}
+  .overlay.hidden{display:none}
+  .card{background:rgba(14,19,38,.94);border:1px solid rgba(255,255,255,.16);border-radius:18px;padding:26px 30px;max-width:440px;text-align:center}
+  .card h1{margin:0 0 6px;font-size:30px}
+  .card p{margin:8px 0;font-size:14px;line-height:1.55;opacity:.9}
+  .card .bigscore{font-size:52px;font-weight:800;margin:6px 0}
+  .card button{font-size:16px;padding:12px 26px;margin-top:12px}
+  .hint{font-size:12px;opacity:.7}
+  #flash{position:fixed;inset:0;background:#ff3b30;opacity:0;pointer-events:none;transition:opacity .5s}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="flash"></div>
+
+<div class="panel">
+  <div class="row">
+    <span class="pill"><span id="dot" class="dot"></span><span id="status">ESP32 not connected</span></span>
+  </div>
+  <div class="row">
+    <button id="connectBtn">Connect ESP32</button>
+    <button id="centerBtn" class="ghost">Center (C)</button>
+    <span class="pill" id="readout">P –  R –</span>
+  </div>
+  <div class="settings">
+    <label>Sensitivity <input id="sens" type="range" min="12" max="45" value="28"></label>
+    <label><input id="invX" type="checkbox"> Invert left / right</label>
+    <label><input id="invY" type="checkbox"> Invert up / down</label>
+  </div>
+</div>
+
+<div class="score">
+  <div class="big" id="score">0</div>
+  <div class="small" id="coins">Coins 0</div>
+  <div class="small" id="best">Best 0</div>
+</div>
+
+<div class="stick"><div id="stickDot"></div></div>
+
+<div class="overlay" id="overlay">
+  <div class="card" id="card"></div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// ---------------- Settings ----------------
+const BOUND_X = 12, MIN_Y = 1.6, MAX_Y = 18;
+const ROW_GAP = 26, DECOR_GAP = 16, SPAWN_Z = -280, MAX_SPEED = 44;
+
+function loadSetting(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }
+function saveSetting(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+
+$('sens').value = loadSetting('sr_sens', 28);
+$('invX').checked = loadSetting('sr_invX', false);
+$('invY').checked = loadSetting('sr_invY', false);
+$('sens').oninput = e => saveSetting('sr_sens', +e.target.value);
+$('invX').onchange = e => saveSetting('sr_invX', e.target.checked);
+$('invY').onchange = e => saveSetting('sr_invY', e.target.checked);
+
+// ---------------- Scene ----------------
+const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+
+const SKY = 0x9fd0ff;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 90, 270);
+
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 500);
+camera.position.set(0, 9, 12);
+
+scene.add(new THREE.HemisphereLight(0xe8f1ff, 0x4a5a48, 1.15));
+const sun = new THREE.DirectionalLight(0xffffff, 1.25);
+sun.position.set(25, 45, 15);
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(700, 900), new THREE.MeshLambertMaterial({ color: 0x5b7a4e }));
+ground.rotation.x = -Math.PI / 2;
+ground.position.z = -250;
+scene.add(ground);
+
+const road = new THREE.Mesh(new THREE.PlaneGeometry(34, 900), new THREE.MeshLambertMaterial({ color: 0x3a3f4a }));
+road.rotation.x = -Math.PI / 2;
+road.position.set(0, 0.02, -250);
+scene.add(road);
+
+// moving road dashes
+const dashGeo = new THREE.BoxGeometry(0.35, 0.04, 3.2);
+const dashMat = new THREE.MeshBasicMaterial({ color: 0xf2f2f2 });
+const dashes = [];
+for (const x of [-8.5, 0, 8.5]) {
+  for (let i = 0; i < 30; i++) {
+    const d = new THREE.Mesh(dashGeo, dashMat);
+    d.position.set(x, 0.05, -i * 10);
+    scene.add(d);
+    dashes.push(d);
+  }
+}
+
+// clouds
+const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
+const cloudGeo = new THREE.SphereGeometry(1, 10, 8);
+const clouds = [];
+for (let i = 0; i < 14; i++) {
+  const c = new THREE.Group();
+  for (let j = 0; j < 4; j++) {
+    const s = new THREE.Mesh(cloudGeo, cloudMat);
+    s.scale.set(rand(3, 6), rand(1.5, 2.5), rand(2.5, 4));
+    s.position.set(j * 3.5, rand(-0.5, 0.5), rand(-1, 1));
+    c.add(s);
+  }
+  c.position.set(rand(-120, 120), rand(38, 60), rand(-280, 0));
+  scene.add(c);
+  clouds.push(c);
+}
+
+// ---------------- Buildings ----------------
+const baseTex = (() => {
+  const cv = document.createElement('canvas');
+  cv.width = 64; cv.height = 64;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 64, 64);
+  for (let y = 6; y < 64; y += 14) for (let x = 5; x < 64; x += 15) {
+    g.fillStyle = Math.random() < 0.3 ? '#ffe7a3' : '#3a4660';
+    g.fillRect(x, y, 9, 8);
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+})();
+const COLORS = [0xa7b4c9, 0xc4b39c, 0x93a4b8, 0xd5dae1, 0x8a99b0, 0xb99a8a];
+const matCache = new Map();
+function buildingMat(colorIdx, w, h) {
+  const key = colorIdx + '_' + Math.round(w) + '_' + Math.round(h / 3);
+  if (!matCache.has(key)) {
+    const t = baseTex.clone();
+    t.repeat.set(Math.max(1, Math.round(w / 2.5)), Math.max(1, Math.round(h / 3)));
+    t.needsUpdate = true;
+    matCache.set(key, new THREE.MeshLambertMaterial({ color: COLORS[colorIdx], map: t }));
+  }
+  return matCache.get(key);
+}
+const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+const roofMat = new THREE.MeshLambertMaterial({ color: 0x555d6b });
+
+const movers = [];   // everything that scrolls with the world
+function addBuilding(x, z, w, d, h, solid) {
+  const m = new THREE.Mesh(boxGeo, buildingMat(Math.floor(Math.random() * COLORS.length), w, h));
+  m.scale.set(w, h, d);
+  m.position.set(x, h / 2, z);
+  scene.add(m);
+  const roof = new THREE.Mesh(boxGeo, roofMat);
+  roof.position.set(0, 0.5 + 0.3 / h, 0);
+  roof.scale.set(0.6, 0.6 / h, 0.6);
+  m.add(roof);
+  movers.push({ kind: solid ? 'solid' : 'decor', mesh: m, w, d, h });
+}
+
+const coinGeo = new THREE.TorusGeometry(1.0, 0.24, 10, 26);
+const coinMat = new THREE.MeshLambertMaterial({ color: 0xffcc33, emissive: 0x8a6100 });
+function addCoin(x, y, z) {
+  const m = new THREE.Mesh(coinGeo, coinMat);
+  m.position.set(x, y, z);
+  scene.add(m);
+  movers.push({ kind: 'coin', mesh: m });
+}
+
+function spawnDecor(z) {
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 2; i++) {
+      const w = rand(5, 10), d = rand(5, 10), h = rand(8, 42);
+      addBuilding(side * rand(22, 70), z + rand(-4, 4), w, d, h, false);
+    }
+  }
+}
+
+function spawnObstacleRow(z) {
+  const placed = [];
+  const count = 2 + Math.floor(Math.random() * 3);
+  const hardness = clamp((speed - 22) / (MAX_SPEED - 22), 0, 1);
+  for (let i = 0; i < count; i++) {
+    for (let tries = 0; tries < 12; tries++) {
+      const w = rand(3.5, 7);
+      const x = rand(-BOUND_X - 1, BOUND_X + 1);
+      if (placed.some(p => Math.abs(p.x - x) < (p.w + w) / 2 + 5.5)) continue;
+      const tall = Math.random() < 0.35 + hardness * 0.3;
+      const h = tall ? rand(MAX_Y + 3, MAX_Y + 14) : rand(5, MAX_Y - 3);
+      placed.push({ x, w });
+      addBuilding(x, z, w, rand(4, 8), h, true);
+      break;
+    }
+  }
+  // coins between this row and the next one (always in open air)
+  const cz = z - ROW_GAP / 2;
+  const n = 1 + Math.floor(Math.random() * 3);
+  const cx = rand(-BOUND_X + 2, BOUND_X - 2), cy = rand(3.5, MAX_Y - 3);
+  for (let i = 0; i < n; i++) addCoin(clamp(cx + (i - (n - 1) / 2) * 2.6, -BOUND_X, BOUND_X), cy, cz - i * 0.5);
+}
+
+// ---------------- Plane ----------------
+function makePlane() {
+  const g = new THREE.Group();
+  const white = new THREE.MeshLambertMaterial({ color: 0xf5f5f5 });
+  const red = new THREE.MeshLambertMaterial({ color: 0xe2453c });
+  const glass = new THREE.MeshLambertMaterial({ color: 0x3a8be8 });
+
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.22, 3.2, 14), white);
+  fus.rotation.x = Math.PI / 2; g.add(fus);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.8, 14), red);
+  nose.rotation.x = -Math.PI / 2; nose.position.z = -2.0; g.add(nose);
+  const cockpit = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), glass);
+  cockpit.scale.set(1, 0.8, 1.6); cockpit.position.set(0, 0.28, -0.7); g.add(cockpit);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.08, 0.95), white);
+  wing.position.z = -0.25; g.add(wing);
+  for (const s of [-1, 1]) {
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.1, 0.97), red);
+    tip.position.set(s * 1.6, 0, -0.25); g.add(tip);
+  }
+  const tailW = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.06, 0.5), white);
+  tailW.position.z = 1.45; g.add(tailW);
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.75, 0.6), red);
+  fin.position.set(0, 0.38, 1.4); g.add(fin);
+  const prop = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 0.04), new THREE.MeshLambertMaterial({ color: 0x333333 }));
+  prop.position.z = -2.42; g.add(prop);
+  g.userData.prop = prop;
+  return g;
+}
+const plane = makePlane();
+scene.add(plane);
+plane.position.set(0, 6, 0);
+const PLANE_HALF = { x: 1.55, y: 0.45, z: 1.6 };
+
+// ---------------- Sound ----------------
+let actx = null;
+function audio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch {} } return actx; }
+function beep(freq1, freq2, dur, type = 'sine', vol = 0.15) {
+  const a = audio(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq1, a.currentTime);
+  o.frequency.exponentialRampToValueAtTime(freq2, a.currentTime + dur);
+  g.gain.setValueAtTime(vol, a.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + dur);
+  o.connect(g).connect(a.destination);
+  o.start(); o.stop(a.currentTime + dur);
+}
+function crashSound() {
+  const a = audio(); if (!a) return;
+  const len = a.sampleRate * 0.6, buf = a.createBuffer(1, len, a.sampleRate), data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2);
+  const s = a.createBufferSource(), g = a.createGain();
+  s.buffer = buf; g.gain.value = 0.35;
+  s.connect(g).connect(a.destination); s.start();
+}
+
+// ---------------- Input: ESP32 + keyboard ----------------
+const sensor = { pitch: 0, roll: 0, offP: 0, offR: 0, connected: false, lines: 0 };
+function setStatus(text, on) {
+  $('status').textContent = text;
+  $('dot').classList.toggle('on', !!on);
+}
+function center() { sensor.offP = sensor.pitch; sensor.offR = sensor.roll; }
+$('centerBtn').onclick = center;
+
+if (!('serial' in navigator)) {
+  setStatus('Open this page in Chrome or Edge to connect', false);
+  $('connectBtn').disabled = true;
+  $('connectBtn').style.opacity = 0.5;
+}
+
+$('connectBtn').onclick = async () => {
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    setStatus('Connected — hold still…', true);
+    sensor.lines = 0;
+    readLoop(port);
+  } catch (err) {
+    if (err && err.name === 'NotFoundError') return; // user closed the picker
+    setStatus('Could not open port — close Arduino Serial Monitor', false);
+  }
+};
+
+async function readLoop(port) {
+  const decoder = new TextDecoderStream();
+  port.readable.pipeTo(decoder.writable).catch(() => {});
+  const reader = decoder.readable.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        const m = line.match(/pitch:(-?[\d.]+),roll:(-?[\d.]+)/);
+        if (m) {
+          sensor.pitch = parseFloat(m[1]);
+          sensor.roll = parseFloat(m[2]);
+          sensor.connected = true;
+          sensor.lines++;
+          if (sensor.lines === 30) { center(); setStatus('ESP32 connected', true); }
+        } else if (line.includes('not found')) {
+          setStatus('MPU6050 not found — check wiring', false);
+        }
+      }
+      if (buf.length > 2000) buf = '';
+    }
+  } catch (e) {
+    // device unplugged
+  } finally {
+    try { reader.releaseLock(); } catch {}
+    sensor.connected = false;
+    setStatus('ESP32 disconnected', false);
+  }
+}
+
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') { e.preventDefault(); if (state !== 'playing' && overT > 0.8) startGame(); }
+  if (e.code === 'KeyC') center();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+function axis(v, max) {
+  const dz = 2.5;
+  if (Math.abs(v) < dz) return 0;
+  return clamp(Math.sign(v) * (Math.abs(v) - dz) / (max - dz), -1, 1);
+}
+function readInput() {
+  let ix = 0, iy = 0;
+  if (sensor.connected && sensor.lines >= 30) {
+    const sens = +$('sens').value;
+    ix = axis(sensor.roll - sensor.offR, sens) * ($('invX').checked ? -1 : 1);
+    iy = axis(sensor.pitch - sensor.offP, sens) * ($('invY').checked ? 1 : -1);
+  }
+  const kx = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+  const ky = (keys.ArrowUp || keys.KeyW ? 1 : 0) - (keys.ArrowDown || keys.KeyS ? 1 : 0);
+  if (kx) ix = kx;
+  if (ky) iy = ky;
+  return { ix, iy };
+}
+
+// ---------------- Game state ----------------
+let state = 'menu', speed = 14, dist = 0, coins = 0, score = 0, overT = 1, crashT = 0;
+let best = loadSetting('sr_best', 0);
+let decorNextZ = 0, obsNextZ = -70;
+const vel = { x: 0, y: 0 };
+$('best').textContent = 'Best ' + best;
+
+function clearObstacles() {
+  for (let i = movers.length - 1; i >= 0; i--) {
+    if (movers[i].kind !== 'decor') { scene.remove(movers[i].mesh); movers.splice(i, 1); }
+  }
+}
+
+function startGame() {
+  audio();
+  clearObstacles();
+  state = 'playing';
+  speed = 22; dist = 0; coins = 0; score = 0; crashT = 0;
+  vel.x = vel.y = 0;
+  plane.position.set(0, 7, 0);
+  plane.rotation.set(0, 0, 0);
+  obsNextZ = -80;
+  while (obsNextZ > SPAWN_Z) { spawnObstacleRow(obsNextZ); obsNextZ -= ROW_GAP; }
+  $('overlay').classList.add('hidden');
+}
+
+function gameOver() {
+  state = 'over'; overT = 0; crashT = 0;
+  crashSound();
+  $('flash').style.transition = 'none'; $('flash').style.opacity = 0.55;
+  requestAnimationFrame(() => { $('flash').style.transition = 'opacity .6s'; $('flash').style.opacity = 0; });
+  if (score > best) { best = score; saveSetting('sr_best', best); }
+  $('best').textContent = 'Best ' + best;
+  setTimeout(() => {
+    $('card').innerHTML = `
+      <h1>Crashed!</h1>
+      <div class="bigscore">${score}</div>
+      <p>Coins: ${coins} &nbsp;•&nbsp; Best: ${best}</p>
+      <button id="againBtn">Fly again</button>
+      <p class="hint">or press Space</p>`;
+    $('againBtn').onclick = startGame;
+    $('overlay').classList.remove('hidden');
+  }, 900);
+}
+
+function showMenu() {
+  $('card').innerHTML = `
+    <h1>Sky Runner</h1>
+    <p>Fly between the buildings, grab the gold rings, and don't hit anything.</p>
+    <p><b>ESP32:</b> tilt forward/back to go up and down, tilt left/right to steer.<br>
+    <b>Keyboard:</b> arrow keys or WASD.</p>
+    <p class="hint">1. Close Arduino Serial Monitor &nbsp; 2. Click "Connect ESP32" &nbsp; 3. Hold it level and press "Center"</p>
+    <button id="startBtn">Start</button>
+    <p class="hint">or press Space</p>`;
+  $('startBtn').onclick = startGame;
+}
+showMenu();
+
+// initial scenery
+decorNextZ = 0;
+while (decorNextZ > SPAWN_Z) { spawnDecor(decorNextZ); decorNextZ -= DECOR_GAP; }
+
+// ---------------- Main loop ----------------
+const clock = new THREE.Clock();
+const camTarget = new THREE.Vector3();
+const lookTarget = new THREE.Vector3(0, 6, -25);
+
+function update(dt) {
+  const { ix, iy } = readInput();
+  $('stickDot').style.left = (35 + ix * 30) + 'px';
+  $('stickDot').style.top = (35 - iy * 30) + 'px';
+  if (sensor.connected) {
+    $('readout').textContent = `P ${(sensor.pitch - sensor.offP).toFixed(0)}°  R ${(sensor.roll - sensor.offR).toFixed(0)}°`;
+  }
+
+  let worldSpeed;
+  if (state === 'playing') {
+    speed = Math.min(MAX_SPEED, speed + dt * 0.5);
+    worldSpeed = speed;
+    dist += speed * dt;
+
+    const k = Math.min(1, dt * 5);
+    vel.x += (ix * 17 - vel.x) * k;
+    vel.y += (iy * 12 - vel.y) * k;
+    plane.position.x = clamp(plane.position.x + vel.x * dt, -BOUND_X, BOUND_X);
+    plane.position.y = clamp(plane.position.y + vel.y * dt, MIN_Y, MAX_Y);
+    const r = Math.min(1, dt * 6);
+    plane.rotation.z += (-ix * 0.75 - plane.rotation.z) * r;
+    plane.rotation.x += (iy * 0.35 - plane.rotation.x) * r;
+  } else if (state === 'menu') {
+    worldSpeed = 14;
+    const t = performance.now() / 1000;
+    plane.position.y = 7 + Math.sin(t * 1.5) * 0.4;
+    plane.rotation.z = Math.sin(t * 0.8) * 0.15;
+  } else {
+    worldSpeed = 0;
+    overT += dt; crashT += dt;
+    plane.rotation.z += dt * 6;
+    plane.rotation.x += dt * 2;
+    plane.position.y = Math.max(MIN_Y, plane.position.y - dt * 10);
+  }
+
+  // propeller
+  plane.userData.prop.rotation.z += dt * (state === 'over' ? 2 : 40);
+
+  // scroll world
+  const dz = worldSpeed * dt;
+  for (const d of dashes) { d.position.z += dz; if (d.position.z > 15) d.position.z -= 300; }
+  for (const c of clouds) { c.position.z += dz * 0.3; if (c.position.z > 30) c.position.z -= 320; }
+
+  for (let i = movers.length - 1; i >= 0; i--) {
+    const o = movers[i];
+    o.mesh.position.z += dz;
+    if (o.kind === 'coin') o.mesh.rotation.y += dt * 3;
+    if (o.mesh.position.z > 25) { scene.remove(o.mesh); movers.splice(i, 1); continue; }
+
+    if (state !== 'playing') continue;
+    const p = plane.position;
+    if (o.kind === 'solid') {
+      const m = o.mesh.position;
+      if (Math.abs(p.x - m.x) < o.w / 2 + PLANE_HALF.x &&
+          p.y - PLANE_HALF.y < o.h &&
+          Math.abs(p.z - m.z) < o.d / 2 + PLANE_HALF.z) {
+        gameOver();
+      }
+    } else if (o.kind === 'coin') {
+      if (o.mesh.position.distanceTo(p) < 2.3) {
+        coins++;
+        beep(880, 1760, 0.15, 'triangle');
+        scene.remove(o.mesh); movers.splice(i, 1);
+      }
+    }
+  }
+
+  // spawn ahead
+  decorNextZ += dz;
+  while (decorNextZ > SPAWN_Z) { spawnDecor(decorNextZ); decorNextZ -= DECOR_GAP; }
+  if (state === 'playing') {
+    obsNextZ += dz;
+    while (obsNextZ > SPAWN_Z) { spawnObstacleRow(obsNextZ); obsNextZ -= ROW_GAP; }
+    score = coins * 10 + Math.floor(dist / 10);
+  }
+
+  $('score').textContent = score;
+  $('coins').textContent = 'Coins ' + coins;
+
+  // camera follow
+  camTarget.set(plane.position.x * 0.7, plane.position.y + 3.2, 11);
+  camera.position.lerp(camTarget, Math.min(1, dt * 4));
+  if (state === 'over' && crashT < 0.5) {
+    camera.position.x += (Math.random() - 0.5) * 0.8;
+    camera.position.y += (Math.random() - 0.5) * 0.8;
+  }
+  lookTarget.lerp(new THREE.Vector3(plane.position.x * 0.9, plane.position.y + 0.5, -25), Math.min(1, dt * 5));
+  camera.lookAt(lookTarget);
+}
+
+function loop() {
+  const dt = Math.min(0.05, clock.getDelta());
+  update(dt);
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+loop();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

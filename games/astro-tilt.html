@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Astro Tilt — ESP32</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#05060f;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;user-select:none}
+  #c{display:block;width:100vw;height:100vh}
+  .panel{position:fixed;top:12px;left:12px;display:flex;flex-direction:column;gap:8px;max-width:300px;z-index:2}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .pill{background:rgba(10,12,30,.7);border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:7px 13px;font-size:13px;display:inline-flex;align-items:center;gap:7px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#e24b4a}
+  .dot.on{background:#3ddc84}
+  button{font:inherit;font-size:13px;font-weight:600;color:#fff;background:#6b4ce6;border:0;border-radius:999px;padding:8px 14px;cursor:pointer}
+  button:hover{filter:brightness(1.12)}
+  button.ghost{background:rgba(255,255,255,.16)}
+  details.settings{background:rgba(10,12,30,.7);border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:8px 12px;font-size:12px}
+  details.settings summary{cursor:pointer;font-weight:600}
+  details.settings label{display:flex;align-items:center;gap:8px;margin-top:6px}
+  details.settings input[type=range]{flex:1}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(3,4,12,.55);z-index:3}
+  .overlay.hidden{display:none}
+  .card{background:rgba(14,14,36,.95);border:1px solid rgba(255,255,255,.16);border-radius:18px;padding:26px 30px;max-width:460px;text-align:center}
+  .card h1{margin:0 0 6px;font-size:32px;letter-spacing:.5px}
+  .card p{margin:8px 0;font-size:14px;line-height:1.55;opacity:.92}
+  .card .big{font-size:52px;font-weight:800;margin:6px 0}
+  .card button{font-size:16px;padding:12px 26px;margin-top:12px}
+  .hint{font-size:12px;opacity:.7}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="panel">
+  <div class="row"><span class="pill"><span id="dot" class="dot"></span><span id="status">ESP32 not connected</span></span></div>
+  <div class="row">
+    <button id="connectBtn">Connect ESP32</button>
+    <button id="centerBtn" class="ghost">Center (C)</button>
+  </div>
+  <details class="settings">
+    <summary>Controls</summary>
+    <label>Sensitivity <input id="sens" type="range" min="10" max="40" value="22"></label>
+    <label><input id="invX" type="checkbox"> Invert left / right</label>
+    <label><input id="invY" type="checkbox"> Invert forward / back</label>
+    <label><input id="swap" type="checkbox"> Swap axes</label>
+  </details>
+</div>
+
+<div class="overlay" id="overlay"><div class="card" id="card"></div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+function loadS(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }
+function saveS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+
+// share control setup with the other games
+$('sens').value = loadS('at_sens', 22);
+$('invX').checked = loadS('at_invX', loadS('tm_invX', loadS('sr_invX', false)));
+$('invY').checked = loadS('at_invY', loadS('tm_invY', loadS('sr_invY', false)));
+$('swap').checked = loadS('at_swap', loadS('tm_swap', loadS('sr_swap', false)));
+$('sens').oninput = e => saveS('at_sens', +e.target.value);
+for (const id of ['invX', 'invY', 'swap']) $(id).onchange = e => saveS('at_' + id, e.target.checked);
+
+// ---------------- Canvas ----------------
+const cv = $('c'), ctx = cv.getContext('2d');
+let W = 0, H = 0, dpr = 1, U = 1;   // U = size unit (1/800 of height)
+function resize() {
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  U = H / 800;
+}
+addEventListener('resize', resize); resize();
+
+// ---------------- ESP32 ----------------
+const sensor = { pitch: 0, roll: 0, offP: 0, offR: 0, connected: false, lines: 0, err: false };
+function setStatus(t, on) { $('status').textContent = t; $('dot').classList.toggle('on', !!on); }
+function center() { sensor.offP = sensor.pitch; sensor.offR = sensor.roll; }
+$('centerBtn').onclick = center;
+if (!('serial' in navigator)) { setStatus('Open in Chrome or Edge to connect', false); $('connectBtn').disabled = true; $('connectBtn').style.opacity = .5; }
+$('connectBtn').onclick = async () => {
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    setStatus('Connected — hold level…', true);
+    sensor.lines = 0; readLoop(port);
+  } catch (err) {
+    if (err && err.name === 'NotFoundError') return;
+    setStatus('Port busy — close Arduino IDE / other game tabs', false);
+  }
+};
+async function readLoop(port) {
+  const dec = new TextDecoderStream();
+  port.readable.pipeTo(dec.writable).catch(() => {});
+  const reader = dec.readable.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        const m = line.match(/pitch:(-?[\d.]+),roll:(-?[\d.]+)/);
+        if (m) {
+          sensor.pitch = parseFloat(m[1]); sensor.roll = parseFloat(m[2]);
+          sensor.connected = true; sensor.lines++;
+          if (sensor.lines === 30) { center(); setStatus('ESP32 connected', true); }
+          else if (sensor.lines > 30 && sensor.err) { sensor.err = false; setStatus('ESP32 connected — press Center', true); }
+        } else if (line.includes('not found')) { sensor.err = true; setStatus('MPU6050 not found — check wiring', false); }
+      }
+      if (buf.length > 2000) buf = '';
+    }
+  } catch (e) {} finally { try { reader.releaseLock(); } catch {} sensor.connected = false; setStatus('ESP32 disconnected', false); }
+}
+function axis(v, max) { const dz = 2; if (Math.abs(v) < dz) return 0; return clamp(Math.sign(v) * (Math.abs(v) - dz) / (max - dz), -1, 1); }
+
+const keys = {};
+addEventListener('keydown', e => {
+  if (/^(Arrow|Space)/.test(e.code)) { e.preventDefault(); if (document.activeElement) document.activeElement.blur(); }
+  keys[e.code] = true;
+  if (e.code === 'KeyC') center();
+  if ((e.code === 'Space' || e.code === 'Enter') && overlayAction && overT > .6) overlayAction();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+const smooth = { x: 0, y: 0 };
+function readTilt(dt) {
+  let tx = 0, ty = 0;
+  if (sensor.connected && sensor.lines >= 30 && !sensor.err) {
+    const sens = +$('sens').value;
+    let lr = sensor.roll - sensor.offR, fb = sensor.pitch - sensor.offP;
+    if ($('swap').checked) [lr, fb] = [fb, lr];
+    tx = axis(lr, sens) * ($('invX').checked ? -1 : 1);
+    ty = axis(fb, sens) * ($('invY').checked ? -1 : 1);   // forward tilt -> ship goes up the screen
+  }
+  const kx = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+  const ky = (keys.ArrowDown || keys.KeyS ? 1 : 0) - (keys.ArrowUp || keys.KeyW ? 1 : 0);
+  if (kx) tx = kx; if (ky) ty = ky;
+  const a = Math.min(1, dt * 10);
+  smooth.x += (tx - smooth.x) * a; smooth.y += (ty - smooth.y) * a;
+  return smooth;
+}
+
+// ---------------- Sound ----------------
+let actx = null;
+function audio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch {} } return actx; }
+function beep(f1, f2, dur, type = 'triangle', vol = .1) {
+  const a = audio(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, a.currentTime); o.frequency.exponentialRampToValueAtTime(Math.max(20, f2), a.currentTime + dur);
+  g.gain.setValueAtTime(vol, a.currentTime); g.gain.exponentialRampToValueAtTime(.0001, a.currentTime + dur);
+  o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + dur);
+}
+function boom(vol = .25, dur = .35) {
+  const a = audio(); if (!a) return;
+  const len = Math.floor(a.sampleRate * dur), b = a.createBuffer(1, len, a.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.5);
+  const s = a.createBufferSource(), g = a.createGain(); s.buffer = b; g.gain.value = vol;
+  s.connect(g).connect(a.destination); s.start();
+}
+
+// ---------------- Game objects ----------------
+const stars = Array.from({ length: 160 }, () => ({ x: Math.random(), y: Math.random(), z: rand(.2, 1) }));
+let ship, bullets, eBullets, rocks, enemies, powers, parts, banners;
+let state = 'menu', score = 0, best = loadS('at_best', 0), lives = 3, t = 0, wave = 1, waveT = 0;
+let fireT = 0, rockT = 0, enemyT = 0, shake = 0, overT = 1, overlayAction = null;
+
+function reset() {
+  ship = { x: W / 2, y: H * .8, inv: 2, triple: 0, shield: 0, tilt: 0 };
+  bullets = []; eBullets = []; rocks = []; enemies = []; powers = []; parts = []; banners = [];
+  score = 0; lives = 3; wave = 1; waveT = 0; fireT = 0; rockT = 0; enemyT = 4;
+  banner('WAVE 1');
+}
+function banner(text) { banners.push({ text, life: 1.8 }); }
+
+function makeRock(size, x, y, vx, vy) {
+  const r = [0, 16, 28, 46][size] * U;
+  const n = 9 + size * 2, pts = [];
+  for (let i = 0; i < n; i++) pts.push(rand(.72, 1.05));
+  rocks.push({ size, r, x, y, vx, vy, rot: rand(0, 6), vr: rand(-1.5, 1.5), pts, hp: size, hit: 0 });
+}
+function spawnRock() {
+  const size = Math.random() < .45 ? 3 : Math.random() < .6 ? 2 : 1;
+  const sp = (rand(70, 130) + wave * 12) * U;
+  makeRock(size, rand(40, W - 40), -60 * U, rand(-40, 40) * U, sp);
+}
+function spawnEnemy() {
+  enemies.push({ x: rand(80, W - 80), y: -40 * U, baseX: 0, phase: rand(0, 6), amp: rand(80, 200) * U, vy: rand(55, 85) * U, hp: 3 + Math.floor(wave / 3), shoot: rand(1, 2), hit: 0 });
+  enemies[enemies.length - 1].baseX = enemies[enemies.length - 1].x;
+}
+function explode(x, y, n, colors, spd = 260) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, Math.PI * 2), s = rand(.2, 1) * spd * U;
+    parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(.4, .9), max: .9, c: colors[i % colors.length], r: rand(1.5, 3.5) * U });
+  }
+}
+function dropPower(x, y) {
+  const r = Math.random();
+  if (r < .1) powers.push({ x, y, kind: 'T' });
+  else if (r < .16) powers.push({ x, y, kind: 'S' });
+  else if (r < .18) powers.push({ x, y, kind: 'H' });
+}
+
+function hurt() {
+  if (ship.inv > 0) return;
+  if (ship.shield > 0) { ship.shield = 0; ship.inv = 1; beep(400, 200, .2, 'square', .08); return; }
+  lives--; ship.inv = 2.2; shake = .5;
+  explode(ship.x, ship.y, 40, ['#ff6b4a', '#ffd166', '#fff']); boom(.35, .6);
+  if (lives <= 0) gameOver();
+}
+
+function startGame() { audio(); reset(); state = 'playing'; hideOverlay(); }
+function gameOver() {
+  state = 'over'; overT = 0;
+  if (score > best) { best = score; saveS('at_best', best); }
+  setTimeout(() => showOverlay(`<h1>Game Over</h1><div class="big">${score}</div>
+    <p>Wave ${wave} &nbsp;•&nbsp; Best ${best}</p><button>Play again</button><p class="hint">or press Space</p>`, startGame), 900);
+}
+function showOverlay(html, action) { $('card').innerHTML = html; $('overlay').classList.remove('hidden'); overlayAction = action; const b = $('card').querySelector('button'); if (b) b.onclick = action; }
+function hideOverlay() { $('overlay').classList.add('hidden'); overlayAction = null; }
+
+const dist2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+
+function update(dt) {
+  t += dt; overT += dt;
+  const tilt = readTilt(dt);
+  for (const s of stars) { s.y += dt * .08 * s.z * (state === 'playing' ? 1 + wave * .1 : 1); if (s.y > 1) { s.y -= 1; s.x = Math.random(); } }
+  if (state !== 'playing') { for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; } parts = parts.filter(p => p.life > 0); return; }
+
+  // waves
+  waveT += dt;
+  if (waveT > 28) { waveT = 0; wave++; banner('WAVE ' + wave); beep(300, 900, .4, 'sawtooth', .06); }
+
+  // ship
+  const SP = 520 * U;
+  ship.x = clamp(ship.x + tilt.x * SP * dt, 24 * U, W - 24 * U);
+  ship.y = clamp(ship.y + tilt.y * SP * dt, H * .25, H - 30 * U);
+  ship.tilt += (tilt.x * .5 - ship.tilt) * Math.min(1, dt * 8);
+  ship.inv = Math.max(0, ship.inv - dt); ship.triple = Math.max(0, ship.triple - dt); ship.shield = Math.max(0, ship.shield - dt);
+
+  // auto fire
+  fireT -= dt;
+  if (fireT <= 0) {
+    fireT = .17;
+    const v = -820 * U;
+    bullets.push({ x: ship.x, y: ship.y - 22 * U, vx: 0, vy: v });
+    if (ship.triple > 0) { bullets.push({ x: ship.x - 10 * U, y: ship.y - 14 * U, vx: -170 * U, vy: v }); bullets.push({ x: ship.x + 10 * U, y: ship.y - 14 * U, vx: 170 * U, vy: v }); }
+    beep(1400, 900, .04, 'square', .02);
+  }
+
+  // spawns
+  rockT -= dt;
+  if (rockT <= 0) { spawnRock(); rockT = Math.max(.35, 1.25 - wave * .1) * rand(.7, 1.3); }
+  if (wave >= 2) { enemyT -= dt; if (enemyT <= 0) { spawnEnemy(); enemyT = Math.max(2.2, 7 - wave * .6) * rand(.8, 1.2); } }
+
+  // move things
+  for (const b of bullets) { b.x += b.vx * dt; b.y += b.vy * dt; }
+  for (const b of eBullets) { b.x += b.vx * dt; b.y += b.vy * dt; }
+  for (const r of rocks) { r.x += r.vx * dt; r.y += r.vy * dt; r.rot += r.vr * dt; r.hit = Math.max(0, r.hit - dt); }
+  for (const e of enemies) {
+    e.y += e.vy * dt; e.phase += dt * 1.6; e.x = e.baseX + Math.sin(e.phase) * e.amp; e.hit = Math.max(0, e.hit - dt);
+    e.shoot -= dt;
+    if (e.shoot <= 0 && e.y > 0) {
+      e.shoot = rand(1.3, 2.3) - Math.min(.6, wave * .05);
+      const a = Math.atan2(ship.y - e.y, ship.x - e.x), s = 300 * U;
+      eBullets.push({ x: e.x, y: e.y + 12 * U, vx: Math.cos(a) * s, vy: Math.sin(a) * s });
+      beep(500, 250, .08, 'sawtooth', .03);
+    }
+  }
+  for (const p of powers) p.y += 120 * U * dt;
+  for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= .98; p.vy *= .98; p.life -= dt; }
+
+  // bullets vs rocks / enemies
+  for (const b of bullets) {
+    if (b.dead) continue;
+    for (const r of rocks) {
+      if (r.dead) continue;
+      if (dist2(b, r) < r.r * r.r) {
+        b.dead = true; r.hp--; r.hit = .08;
+        if (r.hp <= 0) {
+          r.dead = true; score += [0, 80, 40, 20][r.size];
+          explode(r.x, r.y, 10 + r.size * 6, ['#b9a48a', '#8c7a66', '#ffd166']); boom(.12 + r.size * .04, .25);
+          if (r.size > 1) for (let k = 0; k < 2; k++) makeRock(r.size - 1, r.x, r.y, r.vx + rand(-110, 110) * U, r.vy * rand(.8, 1.1));
+          dropPower(r.x, r.y);
+        }
+        break;
+      }
+    }
+    if (b.dead) continue;
+    for (const e of enemies) {
+      if (e.dead) continue;
+      if (dist2(b, e) < (24 * U) ** 2) {
+        b.dead = true; e.hp--; e.hit = .08;
+        if (e.hp <= 0) { e.dead = true; score += 150; explode(e.x, e.y, 30, ['#c77dff', '#5fd3ff', '#fff']); boom(.25, .4); dropPower(e.x, e.y); dropPower(e.x, e.y); }
+        break;
+      }
+    }
+  }
+
+  // things vs ship
+  const shipR = 16 * U;
+  for (const r of rocks) if (!r.dead && dist2(r, ship) < (r.r * .85 + shipR) ** 2) { if (ship.inv <= 0) { r.dead = true; explode(r.x, r.y, 12, ['#b9a48a', '#8c7a66']); } hurt(); }
+  for (const e of enemies) if (!e.dead && dist2(e, ship) < (22 * U + shipR) ** 2) { if (ship.inv <= 0) e.dead = true; hurt(); }
+  for (const b of eBullets) if (!b.dead && dist2(b, ship) < (shipR * .8) ** 2) { b.dead = true; hurt(); }
+  for (const p of powers) if (!p.dead && dist2(p, ship) < (shipR + 16 * U) ** 2) {
+    p.dead = true; beep(700, 1400, .2, 'triangle', .1);
+    if (p.kind === 'T') ship.triple = 10; else if (p.kind === 'S') ship.shield = 10; else lives = Math.min(5, lives + 1);
+  }
+
+  // cleanup
+  const off = o => o.dead || o.y < -100 * U || o.y > H + 100 * U || o.x < -150 || o.x > W + 150;
+  bullets = bullets.filter(o => !off(o)); eBullets = eBullets.filter(o => !off(o));
+  rocks = rocks.filter(o => !off(o)); enemies = enemies.filter(o => !off(o)); powers = powers.filter(o => !off(o));
+  parts = parts.filter(p => p.life > 0);
+  for (const b of banners) b.life -= dt; banners = banners.filter(b => b.life > 0);
+  shake = Math.max(0, shake - dt);
+}
+
+// ---------------- Drawing ----------------
+function drawShip() {
+  if (ship.inv > 0 && Math.floor(t * 12) % 2 === 0 && state === 'playing') return;
+  ctx.save(); ctx.translate(ship.x, ship.y); ctx.scale(U, U); ctx.rotate(ship.tilt * .4);
+  // flame
+  const fl = 14 + Math.random() * 10;
+  ctx.fillStyle = '#ffb347'; ctx.beginPath(); ctx.moveTo(-7, 16); ctx.lineTo(0, 16 + fl); ctx.lineTo(7, 16); ctx.fill();
+  ctx.fillStyle = '#fff3c4'; ctx.beginPath(); ctx.moveTo(-3, 16); ctx.lineTo(0, 16 + fl * .6); ctx.lineTo(3, 16); ctx.fill();
+  // wings
+  ctx.fillStyle = '#6b4ce6'; ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(24, 14); ctx.lineTo(18, 18); ctx.lineTo(0, 10); ctx.lineTo(-18, 18); ctx.lineTo(-24, 14); ctx.closePath(); ctx.fill();
+  // body
+  ctx.fillStyle = '#e8ecf5'; ctx.beginPath(); ctx.moveTo(0, -26); ctx.lineTo(10, 10); ctx.lineTo(0, 17); ctx.lineTo(-10, 10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#5fd3ff'; ctx.beginPath(); ctx.ellipse(0, -6, 4, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  if (ship.shield > 0) {
+    ctx.strokeStyle = `rgba(95,211,255,${.5 + .3 * Math.sin(t * 8)})`; ctx.lineWidth = 3 * U;
+    ctx.beginPath(); ctx.arc(ship.x, ship.y, 34 * U, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+function drawRock(r) {
+  ctx.save(); ctx.translate(r.x, r.y); ctx.rotate(r.rot);
+  ctx.fillStyle = r.hit > 0 ? '#fff' : '#8c7a66'; ctx.strokeStyle = '#5a4b3c'; ctx.lineWidth = 2 * U;
+  ctx.beginPath();
+  r.pts.forEach((k, i) => { const a = i / r.pts.length * Math.PI * 2; const px = Math.cos(a) * r.r * k, py = Math.sin(a) * r.r * k; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = 'rgba(0,0,0,.18)';
+  ctx.beginPath(); ctx.arc(r.r * .25, -r.r * .2, r.r * .22, 0, Math.PI * 2); ctx.arc(-r.r * .3, r.r * .25, r.r * .15, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function drawEnemy(e) {
+  ctx.save(); ctx.translate(e.x, e.y); ctx.scale(U, U);
+  ctx.fillStyle = e.hit > 0 ? '#fff' : '#c77dff';
+  ctx.beginPath(); ctx.ellipse(0, 4, 26, 9, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(95,211,255,.85)'; ctx.beginPath(); ctx.ellipse(0, -2, 12, 10, 0, Math.PI, 0); ctx.fill();
+  for (let i = -2; i <= 2; i++) { ctx.fillStyle = (Math.floor(t * 6) + i) % 2 ? '#ffd166' : '#ff6b4a'; ctx.beginPath(); ctx.arc(i * 9, 6, 2.5, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+function drawPower(p) {
+  const col = { T: '#ffd166', S: '#5fd3ff', H: '#ff6b8a' }[p.kind];
+  const label = { T: '3x', S: 'S', H: '♥' }[p.kind];
+  ctx.save(); ctx.translate(p.x, p.y);
+  ctx.strokeStyle = col; ctx.lineWidth = 3 * U; ctx.fillStyle = 'rgba(0,0,0,.5)';
+  ctx.beginPath(); ctx.arc(0, 0, (14 + 2 * Math.sin(t * 6)) * U, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = col; ctx.font = `800 ${13 * U}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(label, 0, 1);
+  ctx.restore();
+}
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#05060f'; ctx.fillRect(0, 0, W, H);
+  // nebula glow
+  const g = ctx.createRadialGradient(W * .7, H * .3, 10, W * .7, H * .3, H * .8);
+  g.addColorStop(0, 'rgba(107,76,230,.22)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  for (const s of stars) { ctx.fillStyle = `rgba(255,255,255,${s.z})`; ctx.fillRect(s.x * W, s.y * H, s.z * 2 * U + .5, s.z * 2 * U + .5); }
+
+  if (shake > 0) ctx.translate(rand(-8, 8) * shake, rand(-8, 8) * shake);
+  if (state !== 'menu') {
+    for (const p of powers) drawPower(p);
+    for (const r of rocks) drawRock(r);
+    for (const e of enemies) drawEnemy(e);
+    ctx.fillStyle = '#9fffd0'; for (const b of bullets) ctx.fillRect(b.x - 2 * U, b.y - 9 * U, 4 * U, 14 * U);
+    ctx.fillStyle = '#ff6b8a'; for (const b of eBullets) { ctx.beginPath(); ctx.arc(b.x, b.y, 5 * U, 0, Math.PI * 2); ctx.fill(); }
+    if (state === 'playing') drawShip();
+  }
+  for (const p of parts) { ctx.globalAlpha = clamp(p.life / p.max, 0, 1); ctx.fillStyle = p.c; ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2); }
+  ctx.globalAlpha = 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // HUD
+  if (state !== 'menu') {
+    ctx.textAlign = 'right'; ctx.textBaseline = 'top'; ctx.fillStyle = '#fff';
+    ctx.font = `800 ${34 * U}px system-ui`; ctx.fillText(score, W - 18, 14);
+    ctx.font = `600 ${15 * U}px system-ui`; ctx.fillStyle = 'rgba(255,255,255,.8)';
+    ctx.fillText(`Wave ${wave}  •  Best ${best}`, W - 18, 14 + 40 * U);
+    ctx.fillStyle = '#ff6b8a'; ctx.fillText('♥'.repeat(Math.max(0, lives)), W - 18, 14 + 62 * U);
+    let y = 14 + 84 * U;
+    ctx.font = `600 ${13 * U}px system-ui`;
+    if (ship.triple > 0) { ctx.fillStyle = '#ffd166'; ctx.fillText(`Triple shot ${ship.triple.toFixed(0)}s`, W - 18, y); y += 18 * U; }
+    if (ship.shield > 0) { ctx.fillStyle = '#5fd3ff'; ctx.fillText(`Shield ${ship.shield.toFixed(0)}s`, W - 18, y); }
+  }
+  for (const b of banners) {
+    ctx.globalAlpha = clamp(b.life, 0, 1); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `900 ${56 * U}px system-ui`; ctx.fillStyle = '#c77dff'; ctx.fillText(b.text, W / 2, H * .4);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---------------- Start ----------------
+reset();
+showOverlay(`
+  <h1>ASTRO TILT</h1>
+  <p>Tilt to fly your ship. It fires by itself — you just aim and dodge.</p>
+  <p>Shoot asteroids (big ones split), and the purple saucers that shoot back.<br>
+  Catch power-ups: <b style="color:#ffd166">3x</b> triple shot · <b style="color:#5fd3ff">S</b> shield · <b style="color:#ff6b8a">♥</b> extra life</p>
+  <p><b>ESP32:</b> tilt any direction &nbsp;•&nbsp; <b>Keyboard:</b> arrows / WASD</p>
+  <p class="hint">Close Arduino IDE → Connect ESP32 → hold level → Center</p>
+  <button>Launch</button><p class="hint">or press Space</p>`, startGame);
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(.033, (now - last) / 1000); last = now;
+  update(dt); draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

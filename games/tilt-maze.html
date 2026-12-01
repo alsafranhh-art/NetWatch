@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tilt Maze — ESP32</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1b1410;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;user-select:none}
+  #c{display:block;width:100vw;height:100vh}
+  .panel{position:fixed;top:12px;left:12px;display:flex;flex-direction:column;gap:8px;max-width:300px;z-index:2}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .pill{background:rgba(10,10,14,.65);border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:7px 13px;font-size:13px;display:inline-flex;align-items:center;gap:7px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#e24b4a}
+  .dot.on{background:#3ddc84}
+  button{font:inherit;font-size:13px;font-weight:600;color:#fff;background:#2f6fe4;border:0;border-radius:999px;padding:8px 14px;cursor:pointer}
+  button:hover{filter:brightness(1.12)}
+  button.ghost{background:rgba(255,255,255,.16)}
+  details.settings{background:rgba(10,10,14,.65);border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:8px 12px;font-size:12px}
+  details.settings summary{cursor:pointer;font-weight:600}
+  details.settings label{display:flex;align-items:center;gap:8px;margin-top:6px}
+  details.settings input[type=range]{flex:1}
+  .hud{position:fixed;top:12px;right:16px;text-align:right;font-weight:700;text-shadow:0 2px 6px rgba(0,0,0,.5);z-index:2}
+  .hud .big{font-size:30px}
+  .hud .small{font-size:14px;opacity:.9;margin-top:2px}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(10,6,4,.45);z-index:3}
+  .overlay.hidden{display:none}
+  .card{background:rgba(28,20,16,.95);border:1px solid rgba(255,255,255,.16);border-radius:18px;padding:26px 30px;max-width:440px;text-align:center}
+  .card h1{margin:0 0 6px;font-size:30px}
+  .card p{margin:8px 0;font-size:14px;line-height:1.55;opacity:.92}
+  .card .big{font-size:40px;font-weight:800;margin:6px 0}
+  .card button{font-size:16px;padding:12px 26px;margin-top:12px}
+  .hint{font-size:12px;opacity:.7}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="panel">
+  <div class="row"><span class="pill"><span id="dot" class="dot"></span><span id="status">ESP32 not connected</span></span></div>
+  <div class="row">
+    <button id="connectBtn">Connect ESP32</button>
+    <button id="centerBtn" class="ghost">Center (C)</button>
+  </div>
+  <details class="settings">
+    <summary>Controls</summary>
+    <label>Sensitivity <input id="sens" type="range" min="10" max="40" value="22"></label>
+    <label><input id="invX" type="checkbox"> Invert left / right</label>
+    <label><input id="invY" type="checkbox"> Invert forward / back</label>
+    <label><input id="swap" type="checkbox"> Swap axes</label>
+  </details>
+</div>
+
+<div class="hud">
+  <div class="big" id="lvl">Level 1</div>
+  <div class="small" id="time">0.0 s</div>
+  <div class="small" id="gems">Gems 0/0</div>
+  <div class="small" id="falls">Falls 0</div>
+</div>
+
+<div class="overlay" id="overlay"><div class="card" id="card"></div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function loadS(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }
+function saveS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+
+// defaults come from Sky Runner, so if you set it up there it works here too
+$('sens').value = loadS('tm_sens', 22);
+$('invX').checked = loadS('tm_invX', loadS('sr_invX', false));
+$('invY').checked = loadS('tm_invY', loadS('sr_invY', false));
+$('swap').checked = loadS('tm_swap', loadS('sr_swap', false));
+$('sens').oninput = e => saveS('tm_sens', +e.target.value);
+for (const id of ['invX', 'invY', 'swap']) $(id).onchange = e => saveS('tm_' + id, e.target.checked);
+
+// ---------------- Levels ----------------
+// # wall   . floor   O hole   * gem   S start   G goal
+const LEVELS = [
+`#################
+#S......#.......#
+#.#####.#.#####.#
+#.#.....#.....#.#
+#.#.#########.#.#
+#...#...*...#...#
+###.#.#####.#.###
+#...#.....#.#...#
+#.#######.#.###.#
+#.........#....G#
+#################`,
+`#################
+#S....O.....#..*#
+#.###...###.#.#.#
+#...#.O.#.....#.#
+###.#...#.#####.#
+#*..#.#.#.O...#.#
+#.###.#.#...#.#.#
+#.....#.###.#...#
+#.O.###...#.#.O.#
+#.......O.#...#G#
+#################`,
+`#################
+#S#.....O.....*.#
+#.#.###...#####.#
+#.#.#.O.#.....#.#
+#...#...#.O.O.#.#
+###.###.#.....#.#
+#*....#.#####.#.#
+#.O.O.#.....#...#
+#.....#####.#.###
+#O.O........#..G#
+#################`,
+`#################
+#S......O.......#
+#..O..O...O..O..#
+#O....*.O....*..#
+#..O..O...O..O..#
+#.....O.O.......#
+#O.O..*.....O.O.#
+#....O..O.O.....#
+#.O.....*...O..O#
+#....O...O....G.#
+#################`
+];
+const NAMES = ['Warm-up', 'First holes', 'Tight corners', 'Hole field'];
+
+let grid, cols, rows, start, goal, holes, gems, totalGems;
+function loadLevel(i) {
+  grid = LEVELS[i].split('\n');
+  rows = grid.length; cols = grid[0].length;
+  holes = []; gems = [];
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const c = grid[y][x];
+    if (c === 'S') start = { x: x + .5, y: y + .5 };
+    if (c === 'G') goal = { x: x + .5, y: y + .5 };
+    if (c === 'O') holes.push({ x: x + .5, y: y + .5 });
+    if (c === '*') gems.push({ x: x + .5, y: y + .5, got: false });
+  }
+  totalGems = gems.length;
+}
+const isWall = (x, y) => x < 0 || y < 0 || x >= cols || y >= rows || grid[y][x] === '#';
+
+// ---------------- Canvas ----------------
+const cv = $('c'), ctx = cv.getContext('2d');
+let cs = 40, ox = 0, oy = 0, dpr = 1;
+function resize() {
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  const availW = innerWidth - 40, availH = innerHeight - 90;
+  cs = Math.floor(Math.min(availW / cols, availH / rows));
+  ox = (innerWidth - cs * cols) / 2;
+  oy = (innerHeight - cs * rows) / 2 + 30;
+}
+
+// ---------------- ESP32 ----------------
+const sensor = { pitch: 0, roll: 0, offP: 0, offR: 0, connected: false, lines: 0, err: false };
+function setStatus(t, on) { $('status').textContent = t; $('dot').classList.toggle('on', !!on); }
+function center() { sensor.offP = sensor.pitch; sensor.offR = sensor.roll; }
+$('centerBtn').onclick = center;
+if (!('serial' in navigator)) { setStatus('Open in Chrome or Edge to connect', false); $('connectBtn').disabled = true; $('connectBtn').style.opacity = .5; }
+$('connectBtn').onclick = async () => {
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    setStatus('Connected — hold level…', true);
+    sensor.lines = 0; readLoop(port);
+  } catch (err) {
+    if (err && err.name === 'NotFoundError') return;
+    setStatus('Port busy — close Arduino IDE / other game tabs', false);
+  }
+};
+async function readLoop(port) {
+  const dec = new TextDecoderStream();
+  port.readable.pipeTo(dec.writable).catch(() => {});
+  const reader = dec.readable.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        const m = line.match(/pitch:(-?[\d.]+),roll:(-?[\d.]+)/);
+        if (m) {
+          sensor.pitch = parseFloat(m[1]); sensor.roll = parseFloat(m[2]);
+          sensor.connected = true; sensor.lines++;
+          if (sensor.lines === 30) { center(); setStatus('ESP32 connected', true); }
+          else if (sensor.lines > 30 && sensor.err) { sensor.err = false; setStatus('ESP32 connected — press Center', true); }
+        } else if (line.includes('not found')) { sensor.err = true; setStatus('MPU6050 not found — check wiring', false); }
+      }
+      if (buf.length > 2000) buf = '';
+    }
+  } catch (e) {} finally { try { reader.releaseLock(); } catch {} sensor.connected = false; setStatus('ESP32 disconnected', false); }
+}
+function axis(v, max) { const dz = 1.5; if (Math.abs(v) < dz) return 0; return clamp(Math.sign(v) * (Math.abs(v) - dz) / (max - dz), -1, 1); }
+
+const keys = {};
+addEventListener('keydown', e => {
+  if (/^(Arrow|Space)/.test(e.code)) { e.preventDefault(); if (document.activeElement) document.activeElement.blur(); }
+  keys[e.code] = true;
+  if (e.code === 'KeyC') center();
+  if (e.code === 'KeyR' && state === 'playing') respawn(false);
+  if ((e.code === 'Space' || e.code === 'Enter') && overlayAction) overlayAction();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+// returns tilt as screen acceleration direction (x right, y down), -1..1
+function readTilt() {
+  let tx = 0, ty = 0;
+  if (sensor.connected && sensor.lines >= 30 && !sensor.err) {
+    const sens = +$('sens').value;
+    let lr = sensor.roll - sensor.offR, fb = sensor.pitch - sensor.offP;
+    if ($('swap').checked) [lr, fb] = [fb, lr];
+    tx = axis(lr, sens) * ($('invX').checked ? -1 : 1);
+    ty = axis(fb, sens) * ($('invY').checked ? -1 : 1);   // forward tilt -> ball rolls up the screen
+  }
+  const kx = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+  const ky = (keys.ArrowDown || keys.KeyS ? 1 : 0) - (keys.ArrowUp || keys.KeyW ? 1 : 0);
+  if (kx) tx = kx; if (ky) ty = ky;
+  return { tx, ty };
+}
+
+// ---------------- Sound ----------------
+let actx = null;
+function audio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch {} } return actx; }
+function beep(f1, f2, dur, type = 'triangle', vol = .12) {
+  const a = audio(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, a.currentTime); o.frequency.exponentialRampToValueAtTime(f2, a.currentTime + dur);
+  g.gain.setValueAtTime(vol, a.currentTime); g.gain.exponentialRampToValueAtTime(.0001, a.currentTime + dur);
+  o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + dur);
+}
+
+// ---------------- Game ----------------
+const R = 0.3, ACC = 24, MAXV = 9;
+const ball = { x: 0, y: 0, vx: 0, vy: 0, scale: 1 };
+let level = 0, state = 'menu', time = 0, falls = 0, fallT = 0, fallTo = null, overlayAction = null, winT = 0;
+let tilt = { tx: 0, ty: 0 };
+
+function respawn(countFall) {
+  ball.x = start.x; ball.y = start.y; ball.vx = ball.vy = 0; ball.scale = 1;
+  if (countFall) falls++;
+  state = 'playing';
+}
+function startLevel(i) {
+  audio();
+  level = i; loadLevel(level); resize();
+  time = 0; falls = 0;
+  respawn(false);
+  hideOverlay();
+}
+function showOverlay(html, action) { $('card').innerHTML = html; $('overlay').classList.remove('hidden'); overlayAction = action; const b = $('card').querySelector('button'); if (b) b.onclick = action; }
+function hideOverlay() { $('overlay').classList.add('hidden'); overlayAction = null; }
+
+function winLevel() {
+  state = 'won'; winT = 0;
+  beep(660, 990, .12); setTimeout(() => beep(990, 1480, .18), 120);
+  const got = gems.filter(g => g.got).length;
+  const key = 'tm_best_' + level;
+  const prev = loadS(key, null);
+  const isBest = prev === null || time < prev;
+  if (isBest) saveS(key, +time.toFixed(2));
+  const last = level === LEVELS.length - 1;
+  setTimeout(() => showOverlay(`
+    <h1>${last ? 'You beat every level!' : 'Level ' + (level + 1) + ' done!'}</h1>
+    <div class="big">${time.toFixed(1)} s</div>
+    <p>Gems ${got}/${totalGems} &nbsp;•&nbsp; Falls ${falls}</p>
+    <p>${isBest ? '🏆 New best time!' : 'Best: ' + prev.toFixed(1) + ' s'}</p>
+    <button>${last ? 'Play again' : 'Next level'}</button>
+    <p class="hint">or press Space</p>`, () => startLevel(last ? 0 : level + 1)), 500);
+}
+
+function step(dt) {
+  // tilt -> acceleration
+  let ax = tilt.tx * ACC, ay = tilt.ty * ACC;
+  // holes pull the ball in when close
+  for (const h of holes) {
+    const dx = h.x - ball.x, dy = h.y - ball.y, d = Math.hypot(dx, dy);
+    if (d < 0.55) { ax += dx / (d + .01) * 14 * (0.55 - d) / 0.55; ay += dy / (d + .01) * 14 * (0.55 - d) / 0.55; }
+  }
+  ball.vx += ax * dt; ball.vy += ay * dt;
+  const damp = Math.max(0, 1 - 1.1 * dt);
+  ball.vx *= damp; ball.vy *= damp;
+  const sp = Math.hypot(ball.vx, ball.vy);
+  if (sp > MAXV) { ball.vx *= MAXV / sp; ball.vy *= MAXV / sp; }
+  ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+
+  // wall collisions
+  const cx = Math.floor(ball.x), cy = Math.floor(ball.y);
+  for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) {
+    if (!isWall(x, y)) continue;
+    const nx = clamp(ball.x, x, x + 1), ny = clamp(ball.y, y, y + 1);
+    let dx = ball.x - nx, dy = ball.y - ny;
+    const d = Math.hypot(dx, dy);
+    if (d < R && d > 1e-6) {
+      dx /= d; dy /= d;
+      ball.x += dx * (R - d); ball.y += dy * (R - d);
+      const vn = ball.vx * dx + ball.vy * dy;
+      if (vn < 0) {
+        ball.vx -= 1.35 * vn * dx; ball.vy -= 1.35 * vn * dy;
+        if (vn < -3) beep(180, 120, .05, 'sine', Math.min(.12, -vn * .015));
+      }
+    }
+  }
+}
+
+function update(dt) {
+  tilt = readTilt();
+  if (state === 'playing') {
+    time += dt;
+    const n = Math.max(1, Math.ceil(Math.hypot(ball.vx, ball.vy) * dt / 0.08));
+    for (let i = 0; i < n; i++) step(dt / n);
+    for (const h of holes) {
+      if (Math.hypot(h.x - ball.x, h.y - ball.y) < 0.33) {
+        state = 'falling'; fallT = 0; fallTo = h;
+        beep(500, 80, .5, 'sine', .15);
+        break;
+      }
+    }
+    for (const g of gems) if (!g.got && Math.hypot(g.x - ball.x, g.y - ball.y) < 0.5) { g.got = true; beep(1200, 1800, .1, 'square', .06); }
+    if (state === 'playing' && Math.hypot(goal.x - ball.x, goal.y - ball.y) < 0.35) winLevel();
+  } else if (state === 'falling') {
+    fallT += dt;
+    ball.x += (fallTo.x - ball.x) * Math.min(1, dt * 10);
+    ball.y += (fallTo.y - ball.y) * Math.min(1, dt * 10);
+    ball.scale = Math.max(0, 1 - fallT / 0.45);
+    if (fallT > 0.6) respawn(true);
+  } else if (state === 'won') {
+    winT += dt;
+    ball.x += (goal.x - ball.x) * Math.min(1, dt * 8);
+    ball.y += (goal.y - ball.y) * Math.min(1, dt * 8);
+    ball.scale = Math.max(0, 1 - winT / 0.5);
+  }
+  $('lvl').textContent = `Level ${level + 1} · ${NAMES[level]}`;
+  $('time').textContent = time.toFixed(1) + ' s';
+  $('gems').textContent = `Gems ${gems.filter(g => g.got).length}/${totalGems}`;
+  $('falls').textContent = 'Falls ' + falls;
+}
+
+// ---------------- Drawing ----------------
+let woodPattern = null;
+function makeWood() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#d7a96b'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 70; i++) {
+    g.strokeStyle = `rgba(${120 + Math.random() * 40},${70 + Math.random() * 30},30,${0.08 + Math.random() * 0.12})`;
+    g.lineWidth = 1 + Math.random() * 2;
+    const y = Math.random() * 256;
+    g.beginPath(); g.moveTo(0, y);
+    for (let x = 0; x <= 256; x += 16) g.lineTo(x, y + Math.sin(x * 0.03 + i) * 3);
+    g.stroke();
+  }
+  woodPattern = ctx.createPattern(c, 'repeat');
+}
+
+function draw(t) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#1b1410'; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  if (!woodPattern) makeWood();
+
+  // board frame
+  ctx.fillStyle = '#5a3820';
+  ctx.beginPath(); ctx.roundRect(ox - 14, oy - 14, cs * cols + 28, cs * rows + 28, 16); ctx.fill();
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.fillStyle = woodPattern; ctx.fillRect(0, 0, cs * cols, cs * rows);
+
+  // goal
+  const gx = goal.x * cs, gy = goal.y * cs;
+  ctx.fillStyle = '#2f9e5a'; ctx.beginPath(); ctx.arc(gx, gy, cs * .42, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#0d2a18'; ctx.beginPath(); ctx.arc(gx, gy, cs * .3, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = `rgba(120,255,170,${0.45 + 0.35 * Math.sin(t * 4)})`; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(gx, gy, cs * (.45 + .05 * Math.sin(t * 4)), 0, Math.PI * 2); ctx.stroke();
+
+  // start pad
+  ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2; ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.arc(start.x * cs, start.y * cs, cs * .38, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+
+  // holes
+  for (const h of holes) {
+    const g = ctx.createRadialGradient(h.x * cs, h.y * cs, cs * .05, h.x * cs, h.y * cs, cs * .38);
+    g.addColorStop(0, '#000'); g.addColorStop(.75, '#1a0f08'); g.addColorStop(1, '#6b4426');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(h.x * cs, h.y * cs, cs * .38, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // gems
+  for (const gm of gems) {
+    if (gm.got) continue;
+    const s = cs * .2 * (1 + .1 * Math.sin(t * 5 + gm.x));
+    ctx.save(); ctx.translate(gm.x * cs, gm.y * cs); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#5fd3ff'; ctx.fillRect(-s, -s, s * 2, s * 2);
+    ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillRect(-s, -s, s, s * .6);
+    ctx.restore();
+  }
+
+  // walls: shadow, then top
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (grid[y][x] === '#') ctx.fillRect(x * cs + 4, y * cs + 5, cs, cs);
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (grid[y][x] === '#') {
+    ctx.fillStyle = '#7b4a28'; ctx.fillRect(x * cs, y * cs, cs + .5, cs + .5);
+    if (!isWall(x, y - 1)) { ctx.fillStyle = '#9a6136'; ctx.fillRect(x * cs, y * cs, cs + .5, cs * .18); }
+    if (!isWall(x - 1, y)) { ctx.fillStyle = '#8c5631'; ctx.fillRect(x * cs, y * cs, cs * .12, cs + .5); }
+  }
+
+  // ball
+  if (ball.scale > 0) {
+    const bx = ball.x * cs, by = ball.y * cs, br = R * cs * ball.scale;
+    ctx.fillStyle = 'rgba(0,0,0,.35)';
+    ctx.beginPath(); ctx.ellipse(bx + br * .35, by + br * .45, br, br * .9, 0, 0, Math.PI * 2); ctx.fill();
+    const g = ctx.createRadialGradient(bx - br * .4, by - br * .4, br * .1, bx, by, br);
+    g.addColorStop(0, '#ffffff'); g.addColorStop(.35, '#c9d2dc'); g.addColorStop(1, '#55606d');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+
+  // tilt indicator (bottom-left)
+  const ix = 46, iy = innerHeight - 46;
+  ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.beginPath(); ctx.arc(ix, iy, 32, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.2)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(ix - 26, iy); ctx.lineTo(ix + 26, iy); ctx.moveTo(ix, iy - 26); ctx.lineTo(ix, iy + 26); ctx.stroke();
+  ctx.fillStyle = '#ffcc33'; ctx.beginPath(); ctx.arc(ix + tilt.tx * 24, iy + tilt.ty * 24, 7, 0, Math.PI * 2); ctx.fill();
+}
+
+// ---------------- Start ----------------
+loadLevel(0); resize(); respawn(false); state = 'menu';
+addEventListener('resize', resize);
+showOverlay(`
+  <h1>Tilt Maze</h1>
+  <p>Tilt the board to roll the steel ball to the <b style="color:#5fd38a">green hole</b>.<br>
+  Don't fall into the dark holes. Grab the blue gems for bonus.</p>
+  <p><b>ESP32:</b> tilt the breadboard the way you want the ball to roll.<br>
+  <b>Keyboard:</b> arrows / WASD &nbsp;•&nbsp; R = restart level</p>
+  <p class="hint">Close Arduino IDE → Connect ESP32 → hold level → Center</p>
+  <button>Start</button><p class="hint">or press Space</p>`, () => startLevel(0));
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(.033, (now - last) / 1000); last = now;
+  update(dt); draw(now / 1000);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

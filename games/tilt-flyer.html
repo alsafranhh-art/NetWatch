@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tilt Flyer — ESP32</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0b1020;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;user-select:none}
+  #c{display:block;width:100vw;height:100vh}
+  .panel{position:fixed;top:14px;left:14px;display:flex;flex-direction:column;gap:8px;max-width:320px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .pill{background:rgba(10,14,30,.62);border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:7px 13px;font-size:13px;display:inline-flex;align-items:center;gap:7px}
+  .dot{width:9px;height:9px;border-radius:50%;background:#e24b4a}
+  .dot.on{background:#3ddc84}
+  button{font:inherit;font-size:13px;font-weight:600;color:#fff;background:#2f6fe4;border:0;border-radius:999px;padding:8px 14px;cursor:pointer}
+  button:hover{filter:brightness(1.12)}
+  button.ghost{background:rgba(255,255,255,.16)}
+  .settings{background:rgba(10,14,30,.62);border:1px solid rgba(255,255,255,.16);border-radius:12px;padding:10px 12px;font-size:12px;display:flex;flex-direction:column;gap:6px}
+  .settings label{display:flex;align-items:center;gap:8px}
+  .settings input[type=range]{flex:1}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(5,8,20,.35)}
+  .overlay.hidden{display:none}
+  .card{background:rgba(14,19,38,.94);border:1px solid rgba(255,255,255,.16);border-radius:18px;padding:26px 30px;max-width:440px;text-align:center}
+  .card h1{margin:0 0 6px;font-size:30px}
+  .card p{margin:8px 0;font-size:14px;line-height:1.55;opacity:.9}
+  .card .bigscore{font-size:52px;font-weight:800;margin:6px 0}
+  .card button{font-size:16px;padding:12px 26px;margin-top:12px}
+  .hint{font-size:12px;opacity:.7}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="panel">
+  <div class="row"><span class="pill"><span id="dot" class="dot"></span><span id="status">ESP32 not connected</span></span></div>
+  <div class="row">
+    <button id="connectBtn">Connect ESP32</button>
+    <button id="centerBtn" class="ghost">Center (C)</button>
+    <span class="pill" id="readout">Mode: keyboard</span>
+  </div>
+  <div class="settings">
+    <label>Sensitivity <input id="sens" type="range" min="10" max="40" value="22"></label>
+    <label><input id="invY" type="checkbox"> Invert up / down</label>
+    <label><input id="swap" type="checkbox"> Use left/right tilt instead</label>
+    <label>Gap
+      <select id="gapSel" style="flex:1;font:inherit;border-radius:6px;padding:2px 4px">
+        <option value="wide">Wide (easy)</option>
+        <option value="normal">Normal</option>
+        <option value="tight">Tight (hard)</option>
+      </select>
+    </label>
+  </div>
+</div>
+
+<div class="overlay" id="overlay"><div class="card" id="card"></div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+function loadS(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } }
+function saveS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+
+$('sens').value = loadS('tf_sens', 22);
+$('invY').checked = loadS('tf_invY', false);
+$('swap').checked = loadS('tf_swap', false);
+$('gapSel').value = loadS('tf_gap', 'wide');
+$('sens').oninput = e => saveS('tf_sens', +e.target.value);
+$('invY').onchange = e => saveS('tf_invY', e.target.checked);
+$('swap').onchange = e => saveS('tf_swap', e.target.checked);
+$('gapSel').onchange = e => { saveS('tf_gap', e.target.value); e.target.blur(); };
+
+// ---------------- Canvas / world ----------------
+const cv = $('c'), ctx = cv.getContext('2d');
+const H = 600;            // world height (units)
+let W = 900, scale = 1, dpr = 1;
+const GROUND = 70;        // ground band height
+function resize() {
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  scale = cv.height / H;
+  W = cv.width / scale;
+}
+addEventListener('resize', resize); resize();
+
+// ---------------- ESP32 serial ----------------
+const sensor = { pitch: 0, roll: 0, offP: 0, offR: 0, connected: false, lines: 0, err: false };
+function setStatus(t, on) { $('status').textContent = t; $('dot').classList.toggle('on', !!on); }
+function center() { sensor.offP = sensor.pitch; sensor.offR = sensor.roll; }
+$('centerBtn').onclick = center;
+if (!('serial' in navigator)) {
+  setStatus('Open this page in Chrome or Edge to connect', false);
+  $('connectBtn').disabled = true; $('connectBtn').style.opacity = .5;
+}
+$('connectBtn').onclick = async () => {
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    setStatus('Connected — hold still…', true);
+    sensor.lines = 0;
+    readLoop(port);
+  } catch (err) {
+    if (err && err.name === 'NotFoundError') return;
+    setStatus('Port busy — close Arduino IDE / other game tabs', false);
+  }
+};
+async function readLoop(port) {
+  const dec = new TextDecoderStream();
+  port.readable.pipeTo(dec.writable).catch(() => {});
+  const reader = dec.readable.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        const m = line.match(/pitch:(-?[\d.]+),roll:(-?[\d.]+)/);
+        if (m) {
+          sensor.pitch = parseFloat(m[1]); sensor.roll = parseFloat(m[2]);
+          sensor.connected = true; sensor.lines++;
+          if (sensor.lines === 30) { center(); setStatus('ESP32 connected', true); }
+          else if (sensor.lines > 30 && sensor.err) { sensor.err = false; setStatus('ESP32 connected — press Center', true); }
+        } else if (line.includes('not found')) {
+          sensor.err = true; setStatus('MPU6050 not found — check wiring', false);
+        }
+      }
+      if (buf.length > 2000) buf = '';
+    }
+  } catch (e) {} finally {
+    try { reader.releaseLock(); } catch {}
+    sensor.connected = false; setStatus('ESP32 disconnected', false);
+  }
+}
+const tiltReady = () => sensor.connected && sensor.lines >= 30 && !sensor.err;
+function tiltUp() {   // -1..1, + = up
+  let v = $('swap').checked ? sensor.roll - sensor.offR : sensor.pitch - sensor.offP;
+  const max = +$('sens').value, dz = 2;
+  if (Math.abs(v) < dz) v = 0; else v = Math.sign(v) * (Math.abs(v) - dz);
+  return clamp(v / (max - dz), -1, 1) * ($('invY').checked ? 1 : -1);
+}
+
+// ---------------- Sound ----------------
+let actx = null;
+function audio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch {} } return actx; }
+function beep(f1, f2, dur, type = 'triangle', vol = .12) {
+  const a = audio(); if (!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, a.currentTime);
+  o.frequency.exponentialRampToValueAtTime(f2, a.currentTime + dur);
+  g.gain.setValueAtTime(vol, a.currentTime); g.gain.exponentialRampToValueAtTime(.0001, a.currentTime + dur);
+  o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime + dur);
+}
+
+// ---------------- Game ----------------
+const player = { x: 0, y: H / 2, vy: 0, r: 15, angle: 0 };
+let pillars = [], particles = [], pops = [];
+let state = 'menu', score = 0, best = loadS('tf_best', 0), speed = 170, spawnX = 0, overT = 1, t = 0;
+let clouds = Array.from({ length: 8 }, () => ({ x: rand(0, 2000), y: rand(40, 240), s: rand(.6, 1.4) }));
+let groundOff = 0, hillOff = 0;
+
+const gapSize = () => ({ wide: 210, normal: 170, tight: 140 })[$('gapSel').value] - Math.min(30, score * 1.2);
+const PILLAR_W = 78, SPACING = 290;
+
+function spawnPillar(x) {
+  const g = Math.max(120, gapSize());
+  const top = 50, bottom = H - GROUND - 50;
+  const cy = rand(top + g / 2, bottom - g / 2);
+  pillars.push({ x, gapTop: cy - g / 2, gapBot: cy + g / 2, passed: false, hue: rand(0, 1) });
+}
+
+function startGame() {
+  audio();
+  state = 'playing'; score = 0; speed = 170; overT = 0;
+  player.y = H / 2; player.vy = 0; player.angle = 0;
+  pillars = []; particles = []; pops = [];
+  player.x = Math.min(W * 0.3, 320);
+  spawnX = player.x + 480;
+  $('overlay').classList.add('hidden');
+}
+function flap() {
+  if (state !== 'playing') return;
+  player.vy = -390; beep(520, 780, .09, 'square', .05);
+}
+function gameOver() {
+  if (state !== 'playing') return;
+  state = 'over'; overT = 0;
+  beep(300, 60, .45, 'sawtooth', .15);
+  for (let i = 0; i < 24; i++) particles.push({ x: player.x, y: player.y, vx: rand(-260, 260), vy: rand(-320, 120), life: rand(.5, 1.1), c: Math.random() < .5 ? '#ff6b4a' : '#ffd166' });
+  if (score > best) { best = score; saveS('tf_best', best); }
+  setTimeout(() => {
+    $('card').innerHTML = `<h1>Crashed!</h1><div class="bigscore">${score}</div>
+      <p>Best: ${best}</p><button id="again">Fly again</button><p class="hint">or press Space</p>`;
+    $('again').onclick = startGame;
+    $('overlay').classList.remove('hidden');
+  }, 700);
+}
+function showMenu() {
+  $('card').innerHTML = `<h1>Tilt Flyer</h1>
+    <p>Fly through the gaps between the pillars. Every gap = 1 point.</p>
+    <p><b>ESP32:</b> tilt back to climb, tilt forward to dive.<br><b>Keyboard:</b> Space / ↑ to flap.</p>
+    <p class="hint">Close Arduino IDE → Connect ESP32 → hold level → Center</p>
+    <button id="start">Start</button><p class="hint">or press Space</p>`;
+  $('start').onclick = startGame;
+}
+showMenu();
+
+const keys = {};
+addEventListener('keydown', e => {
+  if (/^(Arrow|Space)/.test(e.code)) { e.preventDefault(); if (document.activeElement) document.activeElement.blur(); }
+  if (keys[e.code]) return;
+  keys[e.code] = true;
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+    if (state === 'playing') flap(); else if (overT > .7) startGame();
+  }
+  if (e.code === 'KeyC') center();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+cv.addEventListener('pointerdown', () => { if (state === 'playing') flap(); });
+
+function circleRect(cx, cy, r, x, y, w, h) {
+  const nx = clamp(cx, x, x + w), ny = clamp(cy, y, y + h);
+  return (cx - nx) ** 2 + (cy - ny) ** 2 < r * r;
+}
+
+function update(dt) {
+  t += dt;
+  player.x = Math.min(W * 0.3, 320);
+  const useTilt = tiltReady();
+  $('readout').textContent = useTilt ? `Mode: tilt  ${(tiltUp() * 100).toFixed(0)}%` : 'Mode: keyboard';
+  const scroll = state === 'over' ? 0 : (state === 'playing' ? speed : 90);
+  groundOff = (groundOff + scroll * dt) % 40;
+  hillOff += scroll * .25 * dt;
+  for (const c of clouds) { c.x -= scroll * .1 * c.s * dt; if (c.x < -200) { c.x = W + rand(50, 400); c.y = rand(40, 240); } }
+
+  if (state === 'menu') {
+    player.y = H / 2 - 20 + Math.sin(t * 2.2) * 14; player.angle = Math.sin(t * 2.2) * .12;
+  } else if (state === 'playing') {
+    speed = Math.min(270, speed + dt * 2.5);
+    if (useTilt) {
+      const playTop = 30, playBot = H - GROUND - 30;
+      const target = (playTop + playBot) / 2 - tiltUp() * (playBot - playTop) / 2;
+      const prev = player.y;
+      player.y += (target - player.y) * Math.min(1, dt * 6);
+      player.vy = (player.y - prev) / Math.max(dt, 1e-4);
+    } else {
+      player.vy = Math.min(player.vy + 1350 * dt, 620);
+      player.y += player.vy * dt;
+    }
+    player.angle = clamp(player.vy / 700, -.5, .9);
+
+    // pillars
+    spawnX -= speed * dt;
+    while (spawnX < W + PILLAR_W + SPACING) { spawnPillar(spawnX); spawnX += SPACING; }
+    for (const p of pillars) {
+      p.x -= speed * dt;
+      if (!p.passed && p.x + PILLAR_W < player.x) {
+        p.passed = true; score++;
+        beep(880, 1320, .12);
+        pops.push({ x: player.x, y: player.y - 30, life: .8 });
+      }
+      if (circleRect(player.x, player.y, player.r - 2, p.x, -50, PILLAR_W, p.gapTop + 50) ||
+          circleRect(player.x, player.y, player.r - 2, p.x, p.gapBot, PILLAR_W, H)) gameOver();
+    }
+    pillars = pillars.filter(p => p.x > -PILLAR_W - 20);
+    if (player.y + player.r > H - GROUND || player.y - player.r < 0) gameOver();
+  } else {
+    overT += dt;
+    player.vy = Math.min(player.vy + 1400 * dt, 700);
+    player.y = Math.min(H - GROUND - player.r, player.y + player.vy * dt);
+    player.angle = Math.min(1.4, player.angle + dt * 4);
+  }
+
+  for (const q of particles) { q.vy += 900 * dt; q.x += q.vx * dt; q.y += q.vy * dt; q.life -= dt; }
+  particles = particles.filter(q => q.life > 0);
+  for (const q of pops) { q.y -= 50 * dt; q.life -= dt; }
+  pops = pops.filter(q => q.life > 0);
+}
+
+// ---------------- Drawing ----------------
+function drawCloud(x, y, s) {
+  ctx.fillStyle = 'rgba(255,255,255,.92)';
+  for (const [dx, dy, rx, ry] of [[0, 0, 46, 20], [-34, 6, 30, 15], [34, 6, 32, 15], [8, -14, 28, 18]]) {
+    ctx.beginPath(); ctx.ellipse(x + dx * s, y + dy * s, rx * s, ry * s, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+function drawHills(off, baseY, amp, color, freq) {
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(0, H);
+  for (let x = 0; x <= W + 10; x += 10) ctx.lineTo(x, baseY - amp * (0.5 + 0.5 * Math.sin((x + off) * freq)) - amp * 0.3 * Math.sin((x + off) * freq * 2.7));
+  ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+}
+function drawPillar(p) {
+  const x = p.x, w = PILLAR_W;
+  const body = '#5b7fa6', light = '#7fa3c9', dark = '#3e5c7e', cap = '#2f4763';
+  const seg = (y0, y1, capAtBottom) => {
+    if (y1 <= y0) return;
+    ctx.fillStyle = body; ctx.fillRect(x, y0, w, y1 - y0);
+    ctx.fillStyle = light; ctx.fillRect(x + 8, y0, 10, y1 - y0);
+    ctx.fillStyle = dark; ctx.fillRect(x + w - 14, y0, 14, y1 - y0);
+    // brick lines
+    ctx.strokeStyle = 'rgba(0,0,0,.12)'; ctx.lineWidth = 2;
+    for (let yy = y0 - (y0 % 28); yy < y1; yy += 28) { if (yy > y0) { ctx.beginPath(); ctx.moveTo(x, yy); ctx.lineTo(x + w, yy); ctx.stroke(); } }
+    // cap block
+    const cy = capAtBottom ? y1 - 22 : y0;
+    ctx.fillStyle = cap; ctx.fillRect(x - 4, cy, w + 8, 22);
+    ctx.fillStyle = '#ffd166'; ctx.fillRect(x - 4, capAtBottom ? cy + 18 : cy, w + 8, 4);
+  };
+  seg(-10, p.gapTop, true);
+  seg(p.gapBot, H - GROUND, false);
+}
+function drawPlane() {
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(player.angle);
+  // body
+  ctx.fillStyle = '#f4f4f4';
+  ctx.beginPath(); ctx.ellipse(0, 0, 24, 10, 0, 0, Math.PI * 2); ctx.fill();
+  // nose
+  ctx.fillStyle = '#e2453c';
+  ctx.beginPath(); ctx.ellipse(20, 0, 8, 8, 0, -Math.PI / 2, Math.PI / 2); ctx.fill();
+  // tail fin
+  ctx.beginPath(); ctx.moveTo(-18, -2); ctx.lineTo(-28, -18); ctx.lineTo(-20, -18); ctx.lineTo(-10, -4); ctx.closePath(); ctx.fill();
+  // wing
+  ctx.fillStyle = '#e2453c';
+  ctx.beginPath(); ctx.moveTo(-6, 2); ctx.lineTo(10, 2); ctx.lineTo(2, 14); ctx.lineTo(-12, 14); ctx.closePath(); ctx.fill();
+  // window
+  ctx.fillStyle = '#3a8be8';
+  ctx.beginPath(); ctx.ellipse(6, -4, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+  // propeller
+  ctx.fillStyle = 'rgba(40,40,40,.55)';
+  const ph = Math.abs(Math.sin(t * 40)) * 13 + 3;
+  ctx.fillRect(27, -ph, 3, ph * 2);
+  ctx.restore();
+}
+function draw() {
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  // sky
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#6ec3f4'); g.addColorStop(1, '#cdeeff');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // sun
+  ctx.fillStyle = 'rgba(255,236,150,.9)'; ctx.beginPath(); ctx.arc(W - 120, 90, 42, 0, Math.PI * 2); ctx.fill();
+  for (const c of clouds) drawCloud(c.x, c.y, c.s);
+  drawHills(hillOff * .6, H - GROUND - 40, 70, '#9fd59a', .006);
+  drawHills(hillOff, H - GROUND, 45, '#6fbf6a', .011);
+  for (const p of pillars) drawPillar(p);
+  // ground
+  ctx.fillStyle = '#d9b77a'; ctx.fillRect(0, H - GROUND, W, GROUND);
+  ctx.fillStyle = '#5aa64f'; ctx.fillRect(0, H - GROUND, W, 12);
+  ctx.fillStyle = 'rgba(0,0,0,.08)';
+  for (let x = -groundOff; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x, H - GROUND + 12); ctx.lineTo(x + 20, H - GROUND + 12); ctx.lineTo(x + 6, H); ctx.lineTo(x - 14, H); ctx.closePath(); ctx.fill(); }
+  // particles
+  for (const q of particles) { ctx.globalAlpha = clamp(q.life, 0, 1); ctx.fillStyle = q.c; ctx.fillRect(q.x - 4, q.y - 4, 8, 8); }
+  ctx.globalAlpha = 1;
+  if (state !== 'over' || overT < 2) drawPlane();
+  // score pops
+  ctx.textAlign = 'center'; ctx.font = 'bold 22px system-ui, sans-serif';
+  for (const q of pops) { ctx.globalAlpha = clamp(q.life, 0, 1); ctx.fillStyle = '#ffd166'; ctx.fillText('+1', q.x, q.y); }
+  ctx.globalAlpha = 1;
+  // score
+  if (state !== 'menu') {
+    ctx.font = '800 64px system-ui, sans-serif';
+    ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.strokeText(score, W / 2, 90);
+    ctx.fillStyle = '#fff'; ctx.fillText(score, W / 2, 90);
+  }
+  ctx.font = '600 16px system-ui, sans-serif'; ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillText('Best ' + best, W - 20, H - 24);
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  update(dt); draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
