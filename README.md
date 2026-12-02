@@ -2,13 +2,13 @@
 
 A handheld Wi-Fi scanner and network checker built on an ESP32, with a 0.96" OLED, a joystick and a buzzer.
 
-<img src="qr.png" alt="QR code linking to this repo" width="160" align="right">
+<img src="docs/qr.png" alt="QR code linking to this repo" width="160" align="right">
 
 Scan the QR code to open this repo on your phone.
 
-**New here? See [USAGE.md](USAGE.md)** — a walkthrough of every screen with pictures of what the OLED shows and what to do.
+**New here? See [USAGE.md](docs/USAGE.md)** — a walkthrough of every screen with pictures of what the OLED shows and what to do.
 
-![NetWatch wiring](wiring.jpg)
+![NetWatch wiring](docs/wiring.jpg)
 
 ## What it does
 
@@ -54,8 +54,8 @@ Only scan networks and devices that you own or have permission to test.
 2. Add ESP32 support: **File → Preferences → Additional boards manager URLs**:
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
    Then install **esp32 by Espressif Systems** from the Boards Manager.
-3. Install the libraries **Adafruit SSD1306** and **Adafruit GFX Library** from the Library Manager. The full list, with versions, is in [LIBRARIES.md](LIBRARIES.md).
-4. Open `NetWatch.ino`. Select **Tools → Board → esp32 → ESP32 Dev Module** and your board's COM port.
+3. Install the libraries **Adafruit SSD1306** and **Adafruit GFX Library** from the Library Manager. The full list, with versions, is in [LIBRARIES.md](docs/LIBRARIES.md).
+4. Open `NetWatch/NetWatch.ino`. Select **Tools → Board → esp32 → ESP32 Dev Module** and your board's COM port.
 5. Click **Upload**.
 
 The settings at the top of the sketch (hotspot name and password, alert limits) can be changed under `CUSTOMIZE HERE`.

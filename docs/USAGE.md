@@ -13,7 +13,7 @@ A walkthrough of every screen: what it looks like, and what to do. The pictures 
 
 ## 1. Power-up
 
-<img src="docs/screens/boot.svg" width="320" alt="Boot screen">
+<img src="screens/boot.svg" width="320" alt="Boot screen">
 
 When you plug it in, the RGB LED flashes **red → green → blue → white** (a quick test that all three colours work), the buzzer beeps once, and it scans for Wi-Fi. It also starts its own hotspot called **NetWatch**. Then the menu appears.
 
@@ -27,11 +27,11 @@ The menu has two slides. **Up / Down** moves within a slide; **Right / Left** fl
 
 **Slide 1 — no Wi-Fi needed:**
 
-<img src="docs/screens/menu1.svg" width="320" alt="Menu slide 1">
+<img src="screens/menu1.svg" width="320" alt="Menu slide 1">
 
 **Slide 2 — needs Wi-Fi:**
 
-<img src="docs/screens/menu2.svg" width="320" alt="Menu slide 2">
+<img src="screens/menu2.svg" width="320" alt="Menu slide 2">
 
 Press the joystick to open the highlighted option.
 
@@ -39,7 +39,7 @@ Press the joystick to open the highlighted option.
 
 ## 3. Scan Wi-Fi
 
-<img src="docs/screens/scan.svg" width="320" alt="Scan Wi-Fi list">
+<img src="screens/scan.svg" width="320" alt="Scan Wi-Fi list">
 
 Lists nearby networks. Each row: name, security (WPA2, OPEN…), channel, and signal bars. A **`!`** in front means the network is unsafe (open or WEP).
 
@@ -52,7 +52,7 @@ Lists nearby networks. Each row: name, security (WPA2, OPEN…), channel, and si
 
 ## 4. Link Check
 
-<img src="docs/screens/linkcheck.svg" width="320" alt="Link Check">
+<img src="screens/linkcheck.svg" width="320" alt="Link Check">
 
 Opens after you connect from Scan Wi-Fi. It checks the connection every 30 seconds: signal strength, ping to the router (lag and packet loss), and download speed. The big word is the verdict — **GOOD**, **WEAK**, or **BAD** (with the reason). A bad connection turns the LED red and beeps.
 
@@ -64,7 +64,7 @@ Opens after you connect from Scan Wi-Fi. It checks the connection every 30 secon
 
 ## 5. Signal Detector
 
-<img src="docs/screens/signal.svg" width="320" alt="Signal Detector">
+<img src="screens/signal.svg" width="320" alt="Signal Detector">
 
 A hot/cold finder for a router. Pick a network, then walk around: the buzzer beeps faster and the bar fills as you get closer. The word changes **COLD → WARM → HOT → HERE!**
 
@@ -74,7 +74,7 @@ A hot/cold finder for a router. Pick a network, then walk around: the buzzer bee
 
 ## 6. IP Scanner
 
-<img src="docs/screens/ipscan.svg" width="320" alt="IP Scanner">
+<img src="screens/ipscan.svg" width="320" alt="IP Scanner">
 
 Lists every device on the Wi-Fi you joined. Each row shows the end of the device's IP (`.42` = 192.168.x.42) and what it is: **ROUTER**, a **phone/laptop** (random "private" MAC), or **other device** (TV, printer, speaker…). The bottom line is the highlighted device's MAC address.
 
@@ -89,7 +89,7 @@ Only scan networks and devices you own or have permission to test.
 
 ## 7. Network Watch
 
-<img src="docs/screens/watch.svg" width="320" alt="Network Watch">
+<img src="screens/watch.svg" width="320" alt="Network Watch">
 
 Learns the devices normally on your Wi-Fi, then rescans every 30 seconds. If an **unknown** device joins, the LED turns red, the alert light comes on, and the buzzer sounds.
 
@@ -100,7 +100,7 @@ Learns the devices normally on your Wi-Fi, then rescans every 30 seconds. If an 
 
 ## 8. Device Monitor
 
-<img src="docs/screens/devices.svg" width="320" alt="Device Monitor">
+<img src="screens/devices.svg" width="320" alt="Device Monitor">
 
 Counts the phones and laptops connected to the **NetWatch hotspot** (name and password shown at the top). At 4 or more, the LED turns red and it beeps.
 
@@ -110,7 +110,7 @@ Counts the phones and laptops connected to the **NetWatch hotspot** (name and pa
 
 ## 9. Phone Page
 
-<img src="docs/screens/phone.svg" width="320" alt="Phone Page QR">
+<img src="screens/phone.svg" width="320" alt="Phone Page QR">
 
 Shows a QR code. Scan it with your phone camera — the phone joins the hotspot and the page opens by itself, with live status, speed history, the device list, and buttons. On your home Wi-Fi the same page is at `http://netwatch.local` or the IP shown.
 
