@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 64" width="640" height="320" shape-rendering="crispEdges">
+<rect width="128" height="64" fill="#000"/>
+<rect x="0" y="0" width="128" height="9" fill="#fff"/>
+<text x="2" y="7.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#000" text-anchor="start" letter-spacing="0.4" xml:space="preserve">&lt; NEEDS WI-FI     2/2</text>
+<rect x="0" y="11" width="128" height="11" fill="#fff"/>
+<text x="4" y="19.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#000" text-anchor="start" letter-spacing="0.4" xml:space="preserve">&gt; IP Scanner</text>
+<text x="4" y="31.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">  Network Watch</text>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 64" width="640" height="320" shape-rendering="crispEdges">
+<rect width="128" height="64" fill="#000"/>
+<rect x="0" y="0" width="128" height="9" fill="#fff"/>
+<text x="2" y="7.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#000" text-anchor="start" letter-spacing="0.4" xml:space="preserve">NETWORK WATCH</text>
+<text x="0" y="18.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">Known 5   Now 6</text>
+<text x="0" y="36.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="14" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">NEW DEVICE</text>
+<text x="0" y="47.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">! 192.168.8.77</text>
+</svg>

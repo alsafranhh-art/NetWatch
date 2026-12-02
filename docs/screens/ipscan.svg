@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 64" width="640" height="320" shape-rendering="crispEdges">
+<rect width="128" height="64" fill="#000"/>
+<rect x="0" y="0" width="128" height="9" fill="#fff"/>
+<text x="2" y="7.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#000" text-anchor="start" letter-spacing="0.4" xml:space="preserve">5 found on this Wi-Fi</text>
+<text x="2" y="17.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">.1   ROUTER</text>
+<rect x="0" y="19" width="128" height="9" fill="#fff"/>
+<text x="2" y="26.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#000" text-anchor="start" letter-spacing="0.4" xml:space="preserve">.23  phone/laptop</text>
+<text x="2" y="35.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">.42  ME (this ESP32)</text>
+<text x="2" y="44.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">.55  other device</text>
+<text x="2" y="53.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">.88  phone/laptop</text>
+<line x1="0" y1="55" x2="128" y2="55" stroke="#fff" stroke-width="1"/>
+<text x="0" y="63.5" font-family="'DejaVu Sans Mono',Menlo,Consolas,monospace" font-size="7" fill="#fff" text-anchor="start" letter-spacing="0.4" xml:space="preserve">MAC 5A:1C:9F:22:80:3E</text>
+</svg>
